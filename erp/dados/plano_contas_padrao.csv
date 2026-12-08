@@ -1,0 +1,73 @@
+codigo;nome;natureza;analitica
+1.0.0.00.00;CIRCULANTE E REALIZÁVEL A LONGO PRAZO;D;N
+1.1.0.00.00;DISPONIBILIDADES;D;N
+1.1.1.00.00;Caixa;D;S
+1.1.2.00.00;Depósitos bancários;D;S
+1.1.5.00.00;Reservas livres;D;S
+1.2.0.00.00;APLICAÇÕES INTERFINANCEIRAS DE LIQUIDEZ;D;N
+1.2.1.00.00;Aplicações em operações compromissadas;D;S
+1.3.0.00.00;TÍTULOS E VALORES MOBILIÁRIOS;D;N
+1.3.1.00.00;Títulos públicos federais;D;S
+1.6.0.00.00;OPERAÇÕES DE CRÉDITO;D;N
+1.6.1.00.00;Empréstimos e títulos descontados;D;S
+1.6.9.00.00;(-) Provisão para perdas esperadas;C;S
+1.8.0.00.00;OUTROS CRÉDITOS;D;N
+1.8.1.00.00;Clientes - serviços faturados a receber;D;S
+1.8.4.00.00;Rendas a receber;D;S
+1.8.6.00.00;TRIBUTOS RETIDOS NA FONTE A COMPENSAR;D;N
+1.8.6.10.00;IRRF retido por clientes;D;S
+1.8.6.20.00;PIS/COFINS/CSLL retidos por clientes;D;S
+1.8.6.30.00;INSS retido por clientes;D;S
+1.8.8.00.00;Impostos e contribuições a compensar;D;S
+1.8.9.00.00;Devedores diversos;D;S
+1.9.0.00.00;OUTROS VALORES E BENS;D;N
+1.9.9.00.00;Despesas antecipadas;D;S
+2.0.0.00.00;PERMANENTE;D;N
+2.2.0.00.00;IMOBILIZADO DE USO;D;N
+2.2.1.00.00;Equipamentos de processamento de dados;D;S
+2.2.9.00.00;(-) Depreciação acumulada;C;S
+2.5.0.00.00;INTANGÍVEL;D;N
+2.5.1.00.00;Softwares;D;S
+2.5.9.00.00;(-) Amortização acumulada;C;S
+4.0.0.00.00;CIRCULANTE E EXIGÍVEL A LONGO PRAZO;C;N
+4.1.0.00.00;DEPÓSITOS;C;N
+4.1.1.00.00;Depósitos à vista;C;S
+4.5.0.00.00;OBRIGAÇÕES POR CONTAS DE PAGAMENTO;C;N
+4.5.1.00.00;Recursos de contas de pagamento pré-pagas;C;S
+4.9.0.00.00;OUTRAS OBRIGAÇÕES;C;N
+4.9.3.00.00;Impostos e contribuições a recolher;C;S
+4.9.4.00.00;Obrigações sociais e trabalhistas;C;S
+4.9.5.00.00;Fornecedores a pagar;C;S
+4.9.6.00.00;TRIBUTOS RETIDOS DE TERCEIROS A RECOLHER;C;N
+4.9.6.10.00;IRRF retido a recolher;C;S
+4.9.6.20.00;PIS/COFINS/CSLL retidos a recolher;C;S
+4.9.6.30.00;ISS retido a recolher;C;S
+4.9.6.40.00;INSS retido a recolher;C;S
+4.9.7.00.00;TRIBUTOS SOBRE O FATURAMENTO A RECOLHER;C;N
+4.9.7.10.00;PIS a recolher;C;S
+4.9.7.20.00;COFINS a recolher;C;S
+4.9.7.30.00;ISS a recolher;C;S
+4.9.9.00.00;Credores diversos;C;S
+6.0.0.00.00;PATRIMÔNIO LÍQUIDO;C;N
+6.1.1.00.00;Capital social;C;S
+6.1.5.00.00;Reservas de lucros;C;S
+6.1.8.00.00;Lucros ou prejuízos acumulados;C;S
+7.0.0.00.00;CONTAS DE RESULTADO CREDORAS;C;N
+7.1.0.00.00;RECEITAS OPERACIONAIS;C;N
+7.1.1.00.00;Rendas de operações de crédito;C;S
+7.1.5.00.00;Rendas de aplicações interfinanceiras de liquidez;C;S
+7.1.7.00.00;Rendas de prestação de serviços;C;S
+7.1.9.00.00;Outras receitas operacionais;C;S
+8.0.0.00.00;CONTAS DE RESULTADO DEVEDORAS;D;N
+8.1.0.00.00;DESPESAS OPERACIONAIS;D;N
+8.1.1.00.00;Despesas de captação;D;S
+8.1.5.00.00;DESPESAS TRIBUTÁRIAS;D;N
+8.1.5.10.00;PIS sobre faturamento;D;S
+8.1.5.20.00;COFINS sobre faturamento;D;S
+8.1.5.30.00;ISS sobre faturamento;D;S
+8.1.7.00.00;DESPESAS ADMINISTRATIVAS;D;N
+8.1.7.10.00;Despesas de pessoal;D;S
+8.1.7.20.00;Outras despesas administrativas;D;S
+8.1.8.00.00;Provisão para perdas esperadas;D;S
+8.1.9.00.00;Outras despesas operacionais;D;S
+8.9.4.00.00;IRPJ e CSLL;D;S
