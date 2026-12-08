@@ -10,6 +10,7 @@ import streamlit as st
 from sqlalchemy import func, select
 
 from erp import auth, contas
+from erp import importacao as I
 from erp import lancamentos as L
 from erp import relatorios as R
 from erp.lancamentos import ItemPartida
@@ -62,7 +63,7 @@ def pagina_inicio() -> None:
 def pagina_lancamentos() -> None:
     u = exigir("ver")
     st.title("Lançamentos")
-    abas = ["Consultar"] + (["Novo lançamento"] if auth.pode(u, "lancar") else [])
+    abas = ["Consultar"] + (["Novo lançamento", "Importar CSV"] if auth.pode(u, "lancar") else [])
     tabs = st.tabs(abas)
 
     with tabs[0]:
@@ -70,6 +71,91 @@ def pagina_lancamentos() -> None:
     if len(tabs) > 1:
         with tabs[1]:
             _novo_lancamento(u)
+        with tabs[2]:
+            _importar_lancamentos(u)
+
+
+LIMITE_CONSULTA = 1000
+
+
+def _importar_lancamentos(u: Usuario) -> None:
+    st.caption(
+        "Cada linha é uma partida; as linhas com o mesmo **lote** formam um lançamento. "
+        "Use colunas de débito e crédito, ou uma coluna de valor com outra de natureza (D/C). "
+        "Tudo é validado antes de gravar."
+    )
+    st.download_button("Baixar modelo CSV", I.MODELO_CSV.encode("utf-8-sig"), "modelo_lancamentos.csv", "text/csv")
+    versao = st.session_state.setdefault("imp_v", 0)
+    arq = st.file_uploader("Arquivo CSV de lançamentos", type=["csv", "txt"], key=f"imp_lanc_arq_{versao}")
+    if msg := st.session_state.pop("msg_importacao", None):
+        st.success(msg)
+    if arq is None:
+        return
+    try:
+        df = I.ler_csv(arq.getvalue())
+    except (ValueError, UnicodeDecodeError) as e:
+        st.error(f"Não consegui ler o arquivo: {e}")
+        return
+    st.write(f"**{len(df):,} linhas** lidas. Prévia:".replace(",", "."))
+    st.dataframe(df.head(5), hide_index=True, use_container_width=True)
+
+    st.markdown("**Colunas do arquivo**")
+    sugerido = I.sugerir_mapeamento(list(df.columns))
+    opcoes = ["(não usar)"] + list(df.columns)
+    mapa = {}
+    cols = st.columns(4)
+    for i, (campo, desc) in enumerate(I.CAMPOS.items()):
+        atual = sugerido.get(campo)
+        escolha = cols[i % 4].selectbox(
+            campo, opcoes, index=opcoes.index(atual) if atual in opcoes else 0, help=desc, key=f"imp_map_{campo}"
+        )
+        mapa[campo] = None if escolha == "(não usar)" else escolha
+
+    if not st.button("Validar arquivo", key="imp_validar"):
+        v = st.session_state.get("imp_validacao")
+        if v is None or st.session_state.get("imp_validacao_arq") != (arq.name, arq.size, tuple(mapa.items())):
+            return
+    else:
+        try:
+            with db() as s:
+                with st.spinner("Validando..."):
+                    v = I.validar(s, df, mapa)
+        except ValueError as e:
+            st.error(str(e))
+            return
+        st.session_state["imp_validacao"] = v
+        st.session_state["imp_validacao_arq"] = (arq.name, arq.size, tuple(mapa.items()))
+
+    validos = len(v.lancamentos)
+    m1, m2, m3 = st.columns(3)
+    m1.metric("Linhas", f"{v.linhas:,}".replace(",", "."))
+    m2.metric("Lançamentos válidos", f"{validos:,}".replace(",", "."))
+    m3.metric("Lançamentos com erro", f"{v.lotes_com_erro:,}".replace(",", "."))
+    st.caption(f"Total a débito dos lançamentos válidos: R$ {brl(Decimal(v.total_centavos) / 100)}")
+    if v.erros:
+        st.warning(f"Problemas encontrados: {v.total_erros:,}.".replace(",", "."))
+        with st.expander(f"Ver os {len(v.erros)} primeiros"):
+            st.text("\n".join(v.erros))
+    if validos == 0:
+        return
+    if per := I.periodo(v):
+        st.caption(f"Período dos lançamentos válidos: {per[0]:%d/%m/%Y} a {per[1]:%d/%m/%Y}.")
+    confirma = True
+    if not v.ok:
+        confirma = st.checkbox(f"Importar só os {validos:,} lançamentos válidos e ignorar os com erro".replace(",", "."))
+    if st.button("Importar", type="primary", disabled=not confirma, key="imp_gravar"):
+        barra = st.progress(0.0, "Gravando...")
+        try:
+            with db() as s:
+                n = I.gravar(s, v, u.id, arq.name, progresso=lambda x: barra.progress(min(x, 1.0), "Gravando..."))
+        except ValueError as e:
+            st.error(str(e))
+            return
+        for k in ("imp_validacao", "imp_validacao_arq"):
+            st.session_state.pop(k, None)
+        st.session_state["imp_v"] = versao + 1
+        st.session_state["msg_importacao"] = f"{n:,} lançamentos importados.".replace(",", ".")
+        st.rerun()
 
 
 def _novo_lancamento(u: Usuario) -> None:
@@ -136,7 +222,8 @@ def _novo_lancamento(u: Usuario) -> None:
 def _consultar_lancamentos(u: Usuario) -> None:
     ini, fim = periodo("cons")
     with db() as s:
-        lista = L.listar(s, ini, fim)
+        total = L.contar(s, ini, fim)
+        lista = L.listar(s, ini, fim, limite=LIMITE_CONSULTA)
         estornados = L.ids_estornados(s)
         linhas = []
         for lanc in lista:
@@ -156,6 +243,11 @@ def _consultar_lancamentos(u: Usuario) -> None:
     if not linhas:
         st.info("Nenhum lançamento no período.")
         return
+    if total > LIMITE_CONSULTA:
+        st.caption(
+            f"Mostrando os {LIMITE_CONSULTA:,} lançamentos mais recentes de {total:,} no período. ".replace(",", ".")
+            + "Reduza o período para ver os demais; os relatórios consideram todos."
+        )
     df = pd.DataFrame(linhas)
     st.dataframe(
         df,

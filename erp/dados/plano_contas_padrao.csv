@@ -57,10 +57,16 @@ codigo;nome;natureza;analitica
 7.1.1.00.00;Rendas de operações de crédito;C;S
 7.1.5.00.00;Rendas de aplicações interfinanceiras de liquidez;C;S
 7.1.7.00.00;Rendas de prestação de serviços;C;S
+7.1.8.00.00;RECEITAS DE ENCARGOS E DESCONTOS;C;N
+7.1.8.10.00;Juros e multas recebidos;C;S
+7.1.8.20.00;Descontos obtidos;C;S
 7.1.9.00.00;Outras receitas operacionais;C;S
 8.0.0.00.00;CONTAS DE RESULTADO DEVEDORAS;D;N
 8.1.0.00.00;DESPESAS OPERACIONAIS;D;N
 8.1.1.00.00;Despesas de captação;D;S
+8.1.4.00.00;DESPESAS DE ENCARGOS E DESCONTOS;D;N
+8.1.4.10.00;Juros e multas pagos;D;S
+8.1.4.20.00;Descontos concedidos;D;S
 8.1.5.00.00;DESPESAS TRIBUTÁRIAS;D;N
 8.1.5.10.00;PIS sobre faturamento;D;S
 8.1.5.20.00;COFINS sobre faturamento;D;S

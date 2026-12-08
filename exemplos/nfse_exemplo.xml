@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- NFS-e fictícia, só para testar a importação do ERP. Estrutura do leiaute nacional, sem assinatura. -->
+<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01">
+  <infNFSe Id="NFS43149020211222333000181000000000000452126120000000000">
+    <xLocEmi>Porto Alegre</xLocEmi>
+    <nNFSe>4521</nNFSe>
+    <dhProc>2026-12-01T10:15:00-03:00</dhProc>
+    <emit>
+      <CNPJ>11222333000181</CNPJ>
+      <xNome>Consultoria Tributária Exemplo Ltda</xNome>
+    </emit>
+    <valores>
+      <vBC>12000.00</vBC>
+      <pAliqAplic>5.00</pAliqAplic>
+      <vISSQN>600.00</vISSQN>
+      <vTotalRet>1338.00</vTotalRet>
+      <vLiq>10662.00</vLiq>
+    </valores>
+    <IBSCBS>
+      <totCIBS>
+        <vTotNF>10662.00</vTotNF>
+        <gIBS><vIBSTot>12.00</vIBSTot></gIBS>
+        <gCBS><vCBS>108.00</vCBS></gCBS>
+      </totCIBS>
+    </IBSCBS>
+    <DPS versao="1.01">
+      <infDPS Id="DPS431490221122233300018100001000000000004521">
+        <dhEmi>2026-12-01T09:00:00-03:00</dhEmi>
+        <serie>1</serie>
+        <nDPS>4521</nDPS>
+        <dCompet>2026-12-01</dCompet>
+        <prest><CNPJ>11222333000181</CNPJ></prest>
+        <toma>
+          <CNPJ>11444777000161</CNPJ>
+          <xNome>Empresa Tomadora Exemplo S.A.</xNome>
+        </toma>
+        <serv>
+          <cServ>
+            <cTribNac>171901</cTribNac>
+            <xDescServ>Consultoria sobre a Reforma Tributária</xDescServ>
+          </cServ>
+        </serv>
+        <valores>
+          <vServPrest><vServ>12000.00</vServ></vServPrest>
+          <trib>
+            <tribMun>
+              <tribISSQN>1</tribISSQN>
+              <pAliq>5.00</pAliq>
+              <tpRetISSQN>2</tpRetISSQN>
+            </tribMun>
+            <tribFed>
+              <vRetCP>0.00</vRetCP>
+              <vRetIRRF>180.00</vRetIRRF>
+              <vRetCSLL>558.00</vRetCSLL>
+            </tribFed>
+          </trib>
+        </valores>
+      </infDPS>
+    </DPS>
+  </infNFSe>
+</NFSe>

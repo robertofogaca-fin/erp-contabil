@@ -6,8 +6,9 @@ import hmac
 
 import streamlit as st
 
-from erp import auth, contas
-from erp.ui.comum import LOGO_SVG, db, eh_sqlite, exigir, token_setup
+from erp import auth, contas, sessoes
+from erp.ui.comum import LOGO_SVG, db, eh_sqlite, entrar, exigir, token_setup
+from erp.ui.comum import sair as sair_da_sessao
 
 
 def tela_login() -> None:
@@ -22,7 +23,8 @@ def tela_login() -> None:
             try:
                 with db() as s:
                     u = auth.autenticar(s, login, senha)
-                    st.session_state["usuario_id"] = u.id
+                    uid = u.id
+                entrar(uid)
                 st.rerun()
             except auth.ErroAutenticacao as e:
                 st.error(str(e))
@@ -64,7 +66,8 @@ def tela_primeiro_acesso() -> None:
                     u = auth.criar_usuario(s, login, nome, senha, "admin")
                     if plano:
                         contas.carregar_plano_padrao(s, u.id)
-                    st.session_state["usuario_id"] = u.id
+                    uid = u.id
+                entrar(uid)
                 st.rerun()
             except ValueError as e:
                 st.error(str(e))
@@ -86,11 +89,11 @@ def pagina_minha_conta() -> None:
         try:
             with db() as s:
                 auth.trocar_senha(s, u, atual, nova)
+                sessoes.revogar_do_usuario(s, u.id, exceto_token=st.session_state.get("token_sessao"))
             st.success("Senha alterada.")
         except (ValueError, auth.ErroAutenticacao) as e:
             st.error(str(e))
 
 
 def sair() -> None:
-    st.session_state.clear()
-    st.rerun()
+    sair_da_sessao()

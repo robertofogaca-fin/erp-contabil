@@ -192,7 +192,10 @@ class DocumentoFiscal(Base):
 
 
 class Titulo(Base):
-    """Título de contas a pagar (entrada) ou a receber (saída). Baixa integral."""
+    """Título de contas a pagar (entrada) ou a receber (saída).
+
+    Pode ter várias baixas parciais. `data_baixa` guarda a data em que o título foi quitado.
+    """
 
     __tablename__ = "titulos"
 
@@ -203,18 +206,73 @@ class Titulo(Base):
     vencimento: Mapped[date] = mapped_column(Date, index=True)
     valor: Mapped[Decimal] = mapped_column(DINHEIRO)
     data_baixa: Mapped[date | None] = mapped_column(Date, nullable=True)
+    # Colunas da v0.2 (baixa integral única), mantidas para bancos já existentes.
     conta_baixa_id: Mapped[int | None] = mapped_column(ForeignKey("contas.id"), nullable=True)
     lancamento_baixa_id: Mapped[int | None] = mapped_column(ForeignKey("lancamentos.id"), nullable=True)
     cancelado: Mapped[bool] = mapped_column(Boolean, default=False)
 
     documento: Mapped[DocumentoFiscal] = relationship()
     parceiro: Mapped[Parceiro] = relationship()
+    baixas: Mapped[list["Baixa"]] = relationship(back_populates="titulo", order_by="Baixa.id")
 
     __table_args__ = (CheckConstraint("tipo in ('pagar','receber')", name="ck_titulo_tipo"),)
+
+    @property
+    def baixas_validas(self) -> list["Baixa"]:
+        return [b for b in self.baixas if not b.estornada]
+
+    @property
+    def valor_baixado(self) -> Decimal:
+        """Principal já quitado (pago/recebido, mais o desconto)."""
+        if self.data_baixa and not self.baixas:  # baixa integral feita na v0.2
+            return self.valor
+        return sum((b.principal for b in self.baixas_validas), Decimal("0"))
+
+    @property
+    def saldo(self) -> Decimal:
+        return self.valor - self.valor_baixado
 
     def situacao(self, hoje: date) -> str:
         if self.cancelado:
             return "cancelado"
-        if self.data_baixa:
+        if self.saldo <= 0:
             return "pago" if self.tipo == "pagar" else "recebido"
-        return "vencido" if self.vencimento < hoje else "a vencer"
+        if self.vencimento < hoje:
+            return "vencido"
+        return "parcial" if self.valor_baixado > 0 else "a vencer"
+
+
+class Baixa(Base):
+    """Pagamento ou recebimento (total ou parcial) de um título."""
+
+    __tablename__ = "baixas"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    titulo_id: Mapped[int] = mapped_column(ForeignKey("titulos.id"), index=True)
+    data: Mapped[date] = mapped_column(Date)
+    principal: Mapped[Decimal] = mapped_column(DINHEIRO)  # quanto do título foi quitado
+    juros: Mapped[Decimal] = mapped_column(DINHEIRO, default=Decimal("0"))
+    multa: Mapped[Decimal] = mapped_column(DINHEIRO, default=Decimal("0"))
+    desconto: Mapped[Decimal] = mapped_column(DINHEIRO, default=Decimal("0"))
+    valor_caixa: Mapped[Decimal] = mapped_column(DINHEIRO)  # principal + juros + multa - desconto
+    conta_id: Mapped[int] = mapped_column(ForeignKey("contas.id"))
+    lancamento_id: Mapped[int] = mapped_column(ForeignKey("lancamentos.id"))
+    estornada: Mapped[bool] = mapped_column(Boolean, default=False)
+    criado_por: Mapped[int] = mapped_column(ForeignKey("usuarios.id"))
+    criado_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=agora)
+
+    titulo: Mapped[Titulo] = relationship(back_populates="baixas")
+    conta: Mapped["Conta"] = relationship()
+
+
+class Sessao(Base):
+    """Sessão de login persistente. Só o hash do token fica no banco."""
+
+    __tablename__ = "sessoes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    usuario_id: Mapped[int] = mapped_column(ForeignKey("usuarios.id"), index=True)
+    criada_em: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=agora)
+    expira_em: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    revogada: Mapped[bool] = mapped_column(Boolean, default=False)

@@ -35,6 +35,11 @@ def test_validacao_cnpj_cpf():
     assert not parceiros.cnpj_valido("11111111111111")
     assert parceiros.cpf_valido("529.982.247-25")
     assert not parceiros.cpf_valido("529.982.247-26")
+    # CNPJ alfanumérico (exemplo divulgado pela Receita Federal)
+    assert parceiros.cnpj_valido("12.ABC.345/01DE-35")
+    assert parceiros.cnpj_valido("12abc34501de35")
+    assert not parceiros.cnpj_valido("12.ABC.345/01DE-36")
+    assert parceiros.formatar_documento("12ABC34501DE35") == "12.ABC.345/01DE-35"
 
 
 def test_parceiro_duplicado_e_invalido(s, fornecedor, admin):
@@ -173,7 +178,7 @@ def test_cancelamento_estorna_e_bloqueia_se_baixado(s, plano, admin, cliente):
     g = fiscal.emitir_fatura(s, cliente.id, date(2026, 4, 1), date(2026, 4, 30), "y", calc, admin.id)
     tg = [t for t in fiscal.titulos(s, "receber") if t.documento_id == g.id][0]
     fiscal.baixar_titulo(s, tg.id, date(2026, 4, 10), plano["1.1.2.00.00"].id, admin.id)
-    with pytest.raises(ValueError, match="baixado"):
+    with pytest.raises(ValueError, match="tem baixa"):
         fiscal.cancelar_documento(s, g.id, date(2026, 4, 11), "x", admin.id)
 
 
@@ -206,3 +211,103 @@ def test_sem_contas_fiscais_avisa(s, admin):
             s, f.id, "1", "1", date(2026, 1, 1), date(2026, 1, 1), "x", conta.id,
             fiscal.calcular("entrada", 100, Retencoes()), admin.id,
         )
+
+
+# ----------------------------------------------------------------- baixas parciais, encargos e descontos (v0.3)
+@pytest.fixture
+def titulo_pagar(s, plano, admin, fornecedor):
+    fiscal.registrar_entrada(
+        s, fornecedor.id, "500", "1", date(2026, 6, 1), date(2026, 6, 30), "serviço",
+        plano["8.1.9.00.00"].id, fiscal.calcular("entrada", 1_000, Retencoes()), admin.id,
+    )
+    return fiscal.titulos(s, "pagar")[0]
+
+
+@pytest.fixture
+def titulo_receber(s, plano, admin, cliente):
+    fiscal.emitir_fatura(
+        s, cliente.id, date(2026, 6, 1), date(2026, 6, 30), "serviço",
+        fiscal.calcular("saida", 1_000, Retencoes()), admin.id,
+    )
+    return fiscal.titulos(s, "receber")[0]
+
+
+def test_baixa_parcial_e_quitacao(s, plano, admin, titulo_pagar):
+    banco = plano["1.1.2.00.00"].id
+    fiscal.baixar_titulo(s, titulo_pagar.id, date(2026, 6, 10), banco, admin.id, principal=400)
+    assert titulo_pagar.saldo == D("600.00")
+    assert titulo_pagar.situacao(date(2026, 6, 15)) == "parcial"
+    assert titulo_pagar.situacao(date(2026, 7, 1)) == "vencido"
+    assert titulo_pagar.data_baixa is None
+    assert fiscal.titulos(s, "pagar", so_abertos=True)  # continua em aberto
+
+    with pytest.raises(ValueError, match="maior que o saldo"):
+        fiscal.baixar_titulo(s, titulo_pagar.id, date(2026, 6, 20), banco, admin.id, principal=601)
+    fiscal.baixar_titulo(s, titulo_pagar.id, date(2026, 6, 20), banco, admin.id)  # padrão: saldo
+    assert titulo_pagar.saldo == 0
+    assert titulo_pagar.data_baixa == date(2026, 6, 20)
+    assert titulo_pagar.situacao(date(2026, 7, 1)) == "pago"
+    assert saldo(s, plano, "4.9.5.00.00") == 0
+    assert saldo(s, plano, "1.1.2.00.00") == D("-1000.00")
+
+
+def test_pagamento_com_juros_multa_e_atraso(s, plano, admin, titulo_pagar):
+    b = fiscal.baixar_titulo(
+        s, titulo_pagar.id, date(2026, 7, 10), plano["1.1.2.00.00"].id, admin.id, juros="3.30", multa=20
+    )
+    assert b.valor_caixa == D("1023.30")
+    assert saldo(s, plano, "8.1.4.10.00") == D("23.30")
+    assert saldo(s, plano, "1.1.2.00.00") == D("-1023.30")
+    assert saldo(s, plano, "4.9.5.00.00") == 0
+
+
+def test_pagamento_com_desconto(s, plano, admin, titulo_pagar):
+    b = fiscal.baixar_titulo(s, titulo_pagar.id, date(2026, 6, 5), plano["1.1.2.00.00"].id, admin.id, desconto=50)
+    assert b.valor_caixa == D("950.00")
+    assert saldo(s, plano, "7.1.8.20.00") == D("-50.00")  # receita de desconto obtido
+    assert titulo_pagar.saldo == 0
+
+
+def test_recebimento_com_juros_e_desconto(s, plano, admin, titulo_receber):
+    banco = plano["1.1.2.00.00"].id
+    fiscal.baixar_titulo(s, titulo_receber.id, date(2026, 6, 5), banco, admin.id, principal=500, desconto=25)
+    fiscal.baixar_titulo(s, titulo_receber.id, date(2026, 7, 5), banco, admin.id, juros=10, multa=10)
+    # caixa: (500 - 25) + (500 + 10 + 10) = 995
+    assert saldo(s, plano, "1.1.2.00.00") == D("995.00")
+    assert saldo(s, plano, "8.1.4.20.00") == D("25.00")
+    assert saldo(s, plano, "7.1.8.10.00") == D("-20.00")
+    assert saldo(s, plano, "1.8.1.00.00") == 0
+    assert titulo_receber.situacao(date(2026, 8, 1)) == "recebido"
+
+
+def test_validacoes_da_baixa(s, plano, admin, titulo_pagar):
+    banco = plano["1.1.2.00.00"].id
+    with pytest.raises(ValueError, match="desconto"):
+        fiscal.baixar_titulo(s, titulo_pagar.id, date(2026, 6, 5), banco, admin.id, principal=100, desconto=100)
+    with pytest.raises(ValueError, match="negativos"):
+        fiscal.baixar_titulo(s, titulo_pagar.id, date(2026, 6, 5), banco, admin.id, juros=-1)
+    with pytest.raises(ValueError, match="disponibilidades"):
+        fiscal.baixar_titulo(s, titulo_pagar.id, date(2026, 6, 5), plano["8.1.9.00.00"].id, admin.id)
+
+
+def test_estorno_de_baixa_reabre_o_titulo(s, plano, admin, titulo_pagar):
+    banco = plano["1.1.2.00.00"].id
+    b = fiscal.baixar_titulo(s, titulo_pagar.id, date(2026, 6, 10), banco, admin.id)
+    assert titulo_pagar.situacao(date(2026, 6, 11)) == "pago"
+    fiscal.estornar_baixa(s, b.id, date(2026, 6, 11), "pagamento devolvido", admin.id)
+    s.refresh(titulo_pagar)
+    assert titulo_pagar.saldo == D("1000.00")
+    assert titulo_pagar.data_baixa is None
+    assert saldo(s, plano, "1.1.2.00.00") == 0
+    with pytest.raises(ValueError, match="já foi estornada"):
+        fiscal.estornar_baixa(s, b.id, date(2026, 6, 12), "de novo", admin.id)
+    # sem baixa válida, a nota pode ser cancelada
+    fiscal.cancelar_documento(s, titulo_pagar.documento_id, date(2026, 6, 12), "erro", admin.id)
+
+
+def test_titulo_quitado_na_v02_continua_quitado(s, plano, admin, titulo_pagar):
+    # simula um banco da v0.2: data_baixa preenchida e nenhuma linha em "baixas"
+    titulo_pagar.data_baixa = date(2026, 6, 10)
+    s.flush()
+    assert titulo_pagar.saldo == 0
+    assert titulo_pagar.situacao(date(2026, 7, 1)) == "pago"

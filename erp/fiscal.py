@@ -24,11 +24,11 @@ from datetime import date
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from erp.auditoria import registrar
 from erp.lancamentos import ItemPartida, criar_lancamento, estornar
-from erp.models import Conta, DocumentoFiscal, Parceiro, Titulo
+from erp.models import Baixa, Conta, DocumentoFiscal, Parceiro, Titulo
 
 CENTAVO = Decimal("0.01")
 LIMITE_DISPENSA = Decimal("10.00")
@@ -52,6 +52,11 @@ CONTAS = {
     "despesa_iss": "8.1.5.30.00",
     "receita_servicos": "7.1.7.00.00",
     "banco": "1.1.2.00.00",
+    # v0.3: encargos e descontos nas baixas
+    "juros_recebidos": "7.1.8.10.00",
+    "descontos_obtidos": "7.1.8.20.00",
+    "juros_pagos": "8.1.4.10.00",
+    "descontos_concedidos": "8.1.4.20.00",
 }
 
 
@@ -166,8 +171,9 @@ def calcular(
 
 
 # --------------------------------------------------------------------------- apoio
-def _contas(s: Session) -> dict[str, int]:
-    codigos = list(CONTAS.values())
+def _contas(s: Session, papeis: list[str] | None = None) -> dict[str, int]:
+    papeis = papeis or list(CONTAS)
+    codigos = [CONTAS[p] for p in papeis]
     achadas = {c.codigo: c for c in s.scalars(select(Conta).where(Conta.codigo.in_(codigos)))}
     faltando = [cod for cod in codigos if cod not in achadas]
     if faltando:
@@ -176,7 +182,14 @@ def _contas(s: Session) -> dict[str, int]:
             + ", ".join(faltando)
             + "). Use 'Atualizar plano padrão' em Plano de contas."
         )
-    return {papel: achadas[cod].id for papel, cod in CONTAS.items()}
+    return {p: achadas[CONTAS[p]].id for p in papeis}
+
+
+PAPEIS_ENTRADA = ["fornecedores", "irrf_recolher", "csrf_recolher", "iss_retido_recolher", "inss_recolher"]
+PAPEIS_SAIDA = [
+    "clientes", "irrf_compensar", "csrf_compensar", "inss_compensar", "receita_servicos",
+    "despesa_pis", "despesa_cofins", "despesa_iss", "pis_recolher", "cofins_recolher", "iss_recolher",
+]
 
 
 def _item(conta_id: int, debito=Decimal("0"), credito=Decimal("0")) -> ItemPartida | None:
@@ -236,7 +249,7 @@ def registrar_entrada(
     ):
         raise ValueError(f"A NF {numero}/{serie} desse fornecedor já foi registrada.")
 
-    c = _contas(s)
+    c = _contas(s, PAPEIS_ENTRADA)
     k = calculo
     itens = [
         _item(conta_despesa_id, debito=k.valor_bruto),
@@ -295,7 +308,7 @@ def emitir_fatura(
     if not (descricao or "").strip():
         raise ValueError("Descreva o serviço prestado.")
     _validar_datas(emissao, vencimento)
-    c = _contas(s)
+    c = _contas(s, PAPEIS_SAIDA)
     conta_receita_id = conta_receita_id or c["receita_servicos"]
     _validar_conta_resultado(s, conta_receita_id, "7", "receita (grupo 7)")
 
@@ -349,32 +362,110 @@ def _gravar_documento(
 
 
 # --------------------------------------------------------------------------- baixa e cancelamento
-def baixar_titulo(s: Session, titulo_id: int, data: date, conta_banco_id: int, usuario_id: int) -> Titulo:
-    """Pagamento (D Fornecedores, C Banco) ou recebimento (D Banco, C Clientes) do valor integral."""
+def _dinheiro(v) -> Decimal:
+    d = Decimal(str(v or 0)).quantize(CENTAVO, rounding=ROUND_HALF_UP)
+    if d < 0:
+        raise ValueError("Valores não podem ser negativos.")
+    return d
+
+
+def baixar_titulo(
+    s: Session,
+    titulo_id: int,
+    data: date,
+    conta_banco_id: int,
+    usuario_id: int,
+    principal=None,
+    juros=0,
+    multa=0,
+    desconto=0,
+) -> Baixa:
+    """Baixa total ou parcial de um título, com juros, multa e desconto.
+
+    `principal` é quanto do título fica quitado (padrão: o saldo inteiro). O desconto
+    quita principal sem sair do caixa; juros e multa saem (ou entram) além do principal.
+
+    A pagar:   D Fornecedores (principal) + D Juros e multas pagos
+                 C Banco (valor do caixa) + C Descontos obtidos
+    A receber: D Banco (valor do caixa) + D Descontos concedidos
+                 C Clientes (principal) + C Juros e multas recebidos
+    """
     t = s.get(Titulo, titulo_id)
     if t is None:
         raise ValueError("Título não encontrado.")
     if t.cancelado:
         raise ValueError("Título cancelado.")
-    if t.data_baixa:
+    if t.saldo <= 0:
         raise ValueError("Título já baixado.")
     if data < t.documento.emissao:
         raise ValueError("A baixa não pode ser anterior à emissão da nota.")
     banco = s.get(Conta, conta_banco_id)
     if banco is None or not banco.analitica or not banco.codigo.startswith("1.1"):
         raise ValueError("Escolha uma conta analítica de disponibilidades (1.1).")
-    c = _contas(s)
+
+    principal = t.saldo if principal in (None, "") else _dinheiro(principal)
+    juros, multa, desconto = _dinheiro(juros), _dinheiro(multa), _dinheiro(desconto)
+    if principal <= 0:
+        raise ValueError("Informe quanto do título está sendo quitado.")
+    if principal > t.saldo:
+        raise ValueError(f"O valor quitado ({principal}) é maior que o saldo do título ({t.saldo}).")
+    if desconto >= principal:
+        raise ValueError("O desconto precisa ser menor que o valor quitado.")
+    caixa = principal + juros + multa - desconto
+    encargos = juros + multa
+
     doc = t.documento
     if t.tipo == "pagar":
-        itens = [ItemPartida(c["fornecedores"], debito=t.valor), ItemPartida(banco.id, credito=t.valor)]
+        c = _contas(s, ["fornecedores"] + (["juros_pagos"] if encargos else []) + (["descontos_obtidos"] if desconto else []))
+        itens = [
+            _item(c["fornecedores"], debito=principal),
+            _item(c.get("juros_pagos", 0), debito=encargos),
+            _item(banco.id, credito=caixa),
+            _item(c.get("descontos_obtidos", 0), credito=desconto),
+        ]
         hist = f"Pagamento NF {doc.numero}/{doc.serie} {t.parceiro.nome}"
     else:
-        itens = [ItemPartida(banco.id, debito=t.valor), ItemPartida(c["clientes"], credito=t.valor)]
+        c = _contas(s, ["clientes"] + (["juros_recebidos"] if encargos else []) + (["descontos_concedidos"] if desconto else []))
+        itens = [
+            _item(banco.id, debito=caixa),
+            _item(c.get("descontos_concedidos", 0), debito=desconto),
+            _item(c["clientes"], credito=principal),
+            _item(c.get("juros_recebidos", 0), credito=encargos),
+        ]
         hist = f"Recebimento fatura {doc.numero}/{doc.serie} {t.parceiro.nome}"
-    lanc = criar_lancamento(s, data, hist, itens, usuario_id)
-    t.data_baixa, t.conta_baixa_id, t.lancamento_baixa_id = data, banco.id, lanc.id
-    registrar(s, usuario_id, "titulo_baixado", f"#{t.id} {t.tipo} {t.valor}")
-    return t
+    if principal < t.saldo:
+        hist += " (parcial)"
+    lanc = criar_lancamento(s, data, hist, [i for i in itens if i], usuario_id)
+
+    baixa = Baixa(
+        titulo_id=t.id, data=data, principal=principal, juros=juros, multa=multa, desconto=desconto,
+        valor_caixa=caixa, conta_id=banco.id, lancamento_id=lanc.id, criado_por=usuario_id,
+    )
+    s.add(baixa)
+    s.flush()
+    s.refresh(t, ["baixas"])
+    if t.saldo == 0:
+        t.data_baixa = data
+    registrar(
+        s, usuario_id, "titulo_baixado",
+        f"#{t.id} {t.tipo} principal {principal} juros {juros} multa {multa} desconto {desconto}",
+    )
+    return baixa
+
+
+def estornar_baixa(s: Session, baixa_id: int, data: date, motivo: str, usuario_id: int) -> Baixa:
+    """Desfaz uma baixa: estorna o lançamento e devolve o valor ao saldo do título."""
+    b = s.get(Baixa, baixa_id)
+    if b is None:
+        raise ValueError("Baixa não encontrada.")
+    if b.estornada:
+        raise ValueError("Essa baixa já foi estornada.")
+    estornar(s, b.lancamento_id, data, usuario_id, f"estorno de baixa: {motivo}")
+    b.estornada = True
+    b.titulo.data_baixa = None
+    s.flush()
+    registrar(s, usuario_id, "baixa_estornada", f"baixa #{b.id} do título #{b.titulo_id}: {motivo}")
+    return b
 
 
 def cancelar_documento(s: Session, documento_id: int, data: date, motivo: str, usuario_id: int) -> DocumentoFiscal:
@@ -385,8 +476,8 @@ def cancelar_documento(s: Session, documento_id: int, data: date, motivo: str, u
     if doc.cancelado:
         raise ValueError("Documento já cancelado.")
     titulo = s.scalar(select(Titulo).where(Titulo.documento_id == doc.id))
-    if titulo and titulo.data_baixa:
-        raise ValueError("O título já foi baixado. Estorne a baixa antes de cancelar a nota.")
+    if titulo and titulo.valor_baixado > 0:
+        raise ValueError("O título tem baixa. Estorne as baixas antes de cancelar a nota.")
     estornar(s, doc.lancamento_id, data, usuario_id, f"cancelamento da nota {doc.numero}/{doc.serie}: {motivo}")
     doc.cancelado = True
     if titulo:
@@ -407,7 +498,12 @@ def documentos(s: Session, tipo: str, inicio: date, fim: date) -> list[Documento
 
 
 def titulos(s: Session, tipo: str, so_abertos: bool = False) -> list[Titulo]:
-    q = select(Titulo).where(Titulo.tipo == tipo).order_by(Titulo.vencimento, Titulo.id)
+    q = (
+        select(Titulo)
+        .options(selectinload(Titulo.baixas), selectinload(Titulo.parceiro), selectinload(Titulo.documento))
+        .where(Titulo.tipo == tipo)
+        .order_by(Titulo.vencimento, Titulo.id)
+    )
     if so_abertos:
         q = q.where(Titulo.data_baixa.is_(None), Titulo.cancelado.is_(False))
     return list(s.scalars(q))

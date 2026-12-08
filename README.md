@@ -17,16 +17,17 @@ Tudo o que é fiscal ou financeiro gera o lançamento contábil automaticamente.
 
 | Área | Funcionalidade |
 |---|---|
-| Acesso | Login com senha (bcrypt), perfis **admin**, **contador** e **leitor**, troca de senha, ativação/desativação de usuários |
+| Acesso | Login com senha (bcrypt) que sobrevive ao F5 (sessão de 12 h, revogada no "Sair"), perfis **admin**, **contador** e **leitor**, troca de senha, ativação/desativação de usuários |
 | Plano de contas | Hierarquia pelo código (`1.1.2.00.00` é filha de `1.1.0.00.00`), contas sintéticas e analíticas, natureza D/C, importação por CSV, plano padrão inspirado no COSIF |
 | Lançamentos | Partidas dobradas com várias partidas por lançamento; débito = crédito, só contas analíticas, valores em `Decimal` com centavos |
+| Importação de lançamentos | CSV em lote (100 mil partidas em segundos), com mapeamento de colunas, validação completa antes de gravar e opção de importar só os lançamentos válidos |
 | Correções | Lançamentos **não são editados nem apagados**: corrige-se por estorno, que referencia o original e não pode ser repetido |
 | Fechamento | Bloqueia lançamentos e estornos até a data fechada |
 | Auditoria | Registro de logins (inclusive falhos), lançamentos, estornos, contas, usuários e fechamentos |
-| NF recebidas | Fornecedor, número/série, emissão, vencimento, item da LC 116, conta de despesa; retenções de IRRF, PIS/COFINS/CSLL, ISS e INSS; gera o título a pagar pelo líquido e contabiliza |
+| NF recebidas | Fornecedor, número/série, emissão, vencimento, item da LC 116, conta de despesa; retenções de IRRF, PIS/COFINS/CSLL, ISS e INSS; gera o título a pagar pelo líquido e contabiliza. **Importação do XML da NFS-e Nacional**, com cadastro automático do fornecedor |
 | Faturamento | Numeração sequencial por série, PIS 1,65% e COFINS 7,6% (não cumulativo), ISS, retenções feitas pelo cliente; gera o título a receber e contabiliza receita, tributos e retenções a compensar |
 | Reforma Tributária | CBS 0,9% e IBS 0,1% destacados em cada nota (teste de 2026), só informativos |
-| Contas a pagar/receber | Situação (a vencer, vencido, pago), totais em aberto, baixa contabilizada contra a conta bancária |
+| Contas a pagar/receber | Situação (a vencer, parcial, vencido, pago), saldo em aberto, **baixa parcial com juros, multa e desconto**, histórico e estorno de baixas |
 | Tributos | Apuração do período: tributos sobre o faturamento, retidos a recolher, retidos a compensar e CBS/IBS destacados |
 | Relatórios | Balancete (com totalização das sintéticas), razão com saldo acumulado, DRE e balanço com prova Ativo = Passivo + PL; exportação CSV pronta para o Excel |
 
@@ -42,6 +43,9 @@ erp/
   lancamentos.py        # partidas dobradas, estorno, fechamento
   parceiros.py          # fornecedores e clientes, validação de CNPJ/CPF
   fiscal.py             # cálculo de tributos e retenções, NF de entrada, faturamento, baixas
+  importacao.py         # importação de lançamentos por CSV, validada e em massa
+  nfse_xml.py           # leitura do XML da NFS-e de padrão nacional
+  sessoes.py            # login persistente (token em cookie, só o hash no banco)
   relatorios.py         # balancete, razão, DRE, balanço
   auditoria.py
   dados/plano_contas_padrao.csv
@@ -130,6 +134,60 @@ título (só é possível antes da baixa).
 **Quem já usa a v0.1:** em *Plano de contas*, clique em **Atualizar plano padrão** para criar as contas do módulo
 fiscal. As tabelas novas são criadas sozinhas na primeira execução.
 
+## Importação de lançamentos (CSV)
+
+Cada linha é uma partida; as linhas com o mesmo **lote** formam um lançamento. Há um modelo para baixar na tela
+**Lançamentos → Importar CSV**:
+
+```
+lote;data;historico;conta;debito;credito
+1;02/01/2026;Integralização de capital;1.1.2.00.00;100000,00;
+1;02/01/2026;Integralização de capital;6.1.1.00.00;;100000,00
+```
+
+- Também aceita uma coluna de **valor** com outra de **natureza** (D/C), separador `;` ou `,`, datas `DD/MM/AAAA`
+  ou `AAAA-MM-DD` e números `1.234,56` ou `1234.56`. Os nomes das colunas são reconhecidos automaticamente e podem
+  ser ajustados na tela.
+- O código da conta pode vir com o dígito verificador do COSIF (`1.1.2.00.00-2`).
+- Antes de gravar, o ERP aponta, por linha, lote desbalanceado, conta inexistente ou sintética, data inválida ou em
+  período fechado e linha com débito e crédito. Você escolhe se importa só os lançamentos válidos.
+- A gravação é em massa e numa única transação.
+
+## Importação do XML da NFS-e Nacional
+
+Em **NF recebidas → Importar XML**, o ERP lê da própria nota: prestador, número, emissão, serviço (item da LC 116 a
+partir do `cTribNac`), valor, IRRF, PIS/COFINS/CSLL, INSS, ISS retido e CBS/IBS. Se o prestador não estiver
+cadastrado, entra como fornecedor. Você escolhe a conta de despesa e o vencimento e grava. A mesma nota não entra
+duas vezes.
+
+- A NFS-e informa PIS, COFINS e CSLL retidos somados (`vRetCSLL`); o ERP separa na proporção 0,65% / 3% / 1%.
+- Se o líquido calculado não bater com o `vLiq` da nota (desconto, dedução), aparece um aviso para conferir.
+- Há um XML fictício para teste em [`exemplos/nfse_exemplo.xml`](exemplos/nfse_exemplo.xml).
+- O XML é lido com `defusedxml`, que bloqueia arquivos maliciosos.
+
+## Baixas parciais, juros, multa e desconto
+
+O valor quitado pode ser menor que o saldo (baixa parcial). Juros e multa saem ou entram além do principal; o
+desconto quita principal sem passar pelo caixa.
+
+```
+Pagamento de R$ 1.000 com R$ 20 de multa e R$ 3,30 de juros
+D 4.9.5    Fornecedores a pagar        1.000,00
+D 8.1.4.10 Juros e multas pagos           23,30
+  C 1.1.2  Depósitos bancários                    1.023,30
+
+Recebimento de R$ 1.000 com R$ 50 de desconto
+D 1.1.2    Depósitos bancários           950,00
+D 8.1.4.20 Descontos concedidos           50,00
+  C 1.8.1  Clientes                               1.000,00
+```
+
+Uma baixa pode ser estornada; o valor volta para o saldo do título. Para cancelar uma nota, as baixas dela precisam
+estar estornadas.
+
+**Quem já usa a v0.2:** clique em **Atualizar plano padrão** (Plano de contas) para criar as contas de juros, multas
+e descontos. As tabelas novas são criadas sozinhas e os títulos já quitados continuam quitados.
+
 ## Plano de contas
 
 O plano padrão segue a **estrutura de grupos do COSIF** (1 e 2 ativo, 4 passivo, 6 PL, 7 receitas, 8 despesas),
@@ -143,21 +201,20 @@ codigo;nome;natureza;analitica
 
 ## Limitações conhecidas (próximas versões)
 
-- Atualizar a página (F5) desfaz o login: o Streamlit guarda a sessão por aba.
 - Não há encerramento do resultado: no balanço, o saldo das contas de resultado aparece no PL como
   "Resultado do período (não encerrado)".
 - Uma única empresa por banco de dados.
-- Baixa só pelo valor integral (sem baixa parcial, juros, multa ou desconto).
 - Sem crédito de PIS/COFINS sobre serviços tomados e sem guias de recolhimento (DARF/DAM).
 - Sem bloqueio de tentativas de login repetidas.
 
 ## Roadmap
 
-- [ ] Importação de lançamentos em lote (CSV)
+- [x] Login que sobrevive ao F5 (v0.3)
+- [x] Importação de lançamentos em lote (CSV) (v0.3)
 - [ ] Encerramento do exercício (apuração do resultado)
 - [x] Contas a pagar e a receber integradas à contabilidade (v0.2)
-- [ ] Importação do XML da NF de serviço
-- [ ] Baixa parcial, juros, multa e desconto
+- [x] Importação do XML da NFS-e Nacional (v0.3)
+- [x] Baixa parcial, juros, multa e desconto (v0.3)
 - [ ] Créditos de PIS/COFINS não cumulativos e apuração mensal com guias
 - [ ] Conciliação bancária (reaproveitando o [conciliador-sap](https://github.com/robertofogaca-fin/conciliador-sap))
 - [ ] Multiempresa e centros de custo

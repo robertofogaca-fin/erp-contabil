@@ -94,4 +94,8 @@ def definir_ativo(s: Session, usuario_id: int, ativo: bool, por: int) -> None:
     if u.id == por and not ativo:
         raise ValueError("Você não pode desativar o seu próprio usuário.")
     u.ativo = ativo
+    if not ativo:
+        from erp.sessoes import revogar_do_usuario
+
+        revogar_do_usuario(s, u.id)
     registrar(s, por, "usuario_ativado" if ativo else "usuario_desativado", u.login)

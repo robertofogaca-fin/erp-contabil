@@ -7,7 +7,7 @@ import streamlit as st
 
 from erp import auth
 from erp.ui import acesso, fiscal_ui, paginas
-from erp.ui.comum import aplicar_estilo, db, marca, usuario_atual
+from erp.ui.comum import aplicar_estilo, db, marca, sincronizar_cookie, usuario_atual
 
 st.set_page_config(page_title="ERP Contábil", page_icon="📒", layout="wide")
 aplicar_estilo()
@@ -20,6 +20,7 @@ if not tem_usuario:
     st.stop()
 
 u = usuario_atual()
+sincronizar_cookie()  # grava o cookie depois do login ou apaga depois do logout
 if u is None:
     acesso.tela_login()
     st.stop()

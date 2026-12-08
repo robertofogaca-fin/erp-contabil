@@ -8,7 +8,7 @@ from decimal import Decimal
 
 import streamlit as st
 
-from erp import auth
+from erp import auth, sessoes
 from erp.db import criar_engine, fabrica_sessao, inicializar, obter_database_url, sessao
 from erp.models import Usuario
 
@@ -78,11 +78,70 @@ def marca(local=st.sidebar) -> None:
     )
 
 
+def _cookie_sessao() -> str | None:
+    try:
+        valor = st.context.cookies.get(sessoes.NOME_COOKIE)
+    except Exception:  # fora de um navegador (ex.: testes)
+        return None
+    return valor if isinstance(valor, str) and valor else None
+
+
+def entrar(usuario_id: int) -> None:
+    """Marca o usuário como logado e agenda a gravação do cookie de sessão."""
+    with db() as s:
+        token = sessoes.criar(s, usuario_id)
+    st.session_state["usuario_id"] = usuario_id
+    st.session_state["token_sessao"] = token
+    st.session_state["cookie_pendente"] = "gravar"
+
+
+def sair() -> None:
+    with db() as s:
+        sessoes.revogar(s, st.session_state.get("token_sessao") or _cookie_sessao())
+    st.session_state.clear()
+    st.session_state["cookie_pendente"] = "apagar"
+    st.rerun()
+
+
+def sincronizar_cookie() -> None:
+    """Grava ou apaga o cookie no navegador (via um componente invisível)."""
+    acao = st.session_state.pop("cookie_pendente", None)
+    if acao is None:
+        return
+    import streamlit.components.v1 as components
+
+    if acao == "gravar":
+        valor = st.session_state.get("token_sessao", "")
+        atributos = f"path=/; max-age={int(sessoes.DURACAO.total_seconds())}; SameSite=Strict"
+    else:
+        valor, atributos = "", "path=/; max-age=0; SameSite=Strict"
+    components.html(
+        f"""<script>
+        const seguro = window.parent.location.protocol === "https:" ? "; Secure" : "";
+        window.parent.document.cookie = "{sessoes.NOME_COOKIE}={valor}; {atributos}" + seguro;
+        </script>""",
+        height=0,
+    )
+
+
 def usuario_atual() -> Usuario | None:
-    """Recarrega o usuário a cada execução: se for desativado, perde o acesso na hora."""
+    """Recarrega o usuário a cada execução: se for desativado, perde o acesso na hora.
+
+    Sem usuário na sessão do Streamlit (ex.: depois de um F5), tenta o cookie de sessão.
+    """
     uid = st.session_state.get("usuario_id")
     if uid is None:
-        return None
+        token = _cookie_sessao()
+        if not token or st.session_state.get("cookie_pendente") == "apagar":
+            return None
+        with db() as s:
+            u = sessoes.validar(s, token)
+            if u is None:
+                return None
+            st.session_state["usuario_id"] = u.id
+            st.session_state["token_sessao"] = token
+            s.expunge(u)
+            return u
     with db() as s:
         u = s.get(Usuario, uid)
         if u is None or not u.ativo:

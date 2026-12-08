@@ -8,7 +8,9 @@ from decimal import Decimal
 import pandas as pd
 import streamlit as st
 
-from erp import auth, contas, fiscal, parceiros
+from sqlalchemy import select
+
+from erp import auth, contas, fiscal, nfse_xml, parceiros
 from erp.fiscal import Aliquotas, Retencoes
 from erp.models import Conta, DocumentoFiscal, Parceiro
 from erp.ui.comum import brl, db, exigir, periodo
@@ -144,12 +146,14 @@ def pagina_nf_entrada() -> None:
     u = exigir("ver")
     st.title("Notas fiscais recebidas")
     st.caption(AVISO_DIDATICO)
-    abas = st.tabs(["Consultar"] + (["Registrar NF"] if auth.pode(u, "lancar") else []))
+    abas = st.tabs(["Consultar"] + (["Registrar NF", "Importar XML"] if auth.pode(u, "lancar") else []))
     with abas[0]:
         _consultar_documentos("entrada", u)
     if len(abas) > 1:
         with abas[1]:
             _registrar_entrada(u)
+        with abas[2]:
+            _importar_xml(u)
 
 
 def _registrar_entrada(u) -> None:
@@ -188,6 +192,81 @@ def _registrar_entrada(u) -> None:
             st.error(str(e))
     if msg := st.session_state.pop("msg_fiscal", None):
         st.success(msg)
+
+
+def _importar_xml(u) -> None:
+    st.caption(
+        "Envie o XML de uma NFS-e de padrão nacional recebida. O ERP lê prestador, número, valores, "
+        "retenções e CBS/IBS da própria nota; você confere, escolhe a conta e o vencimento e grava."
+    )
+    v = st.session_state.setdefault("xml_v", 0)
+    arq = st.file_uploader("XML da NFS-e", type=["xml"], key=f"xml_arq_{v}")
+    if msg := st.session_state.pop("msg_xml", None):
+        st.success(msg)
+    if arq is None:
+        return
+    try:
+        nota = nfse_xml.ler(arq.getvalue())
+        calc = nota.calculo()
+    except ValueError as e:
+        st.error(str(e))
+        return
+
+    with db() as s:
+        existente = s.scalar(select(Parceiro).where(Parceiro.documento == nota.prestador_documento))
+        despesas = [c for c in contas.listar(s, so_analiticas=True) if c.codigo.startswith("8")]
+        nome_existente = existente.nome if existente else None
+
+    st.markdown(
+        f"**NFS-e nº {nota.numero}** · emitida em {nota.emissao:%d/%m/%Y}  \n"
+        f"Prestador: **{nota.prestador_nome or '(sem nome)'}** · {parceiros.formatar_documento(nota.prestador_documento)}  \n"
+        f"Tomador: {nota.tomador_nome or '—'} · {parceiros.formatar_documento(nota.tomador_documento) or '—'}  \n"
+        f"Serviço: {nota.descricao or '—'}" + (f" · item LC 116 {nota.codigo_servico}" if nota.codigo_servico else "")
+    )
+    linhas = [
+        ("Valor do serviço", calc.valor_bruto),
+        ("(-) IRRF retido", -calc.irrf),
+        ("(-) PIS retido", -calc.pis_retido),
+        ("(-) COFINS retida", -calc.cofins_retido),
+        ("(-) CSLL retida", -calc.csll_retido),
+        ("(-) ISS retido", -calc.iss_retido),
+        ("(-) INSS retido", -calc.inss_retido),
+        ("Valor líquido a pagar", calc.valor_liquido),
+        ("CBS destacada (informativa)", calc.cbs),
+        ("IBS destacado (informativo)", calc.ibs),
+    ]
+    tabela = pd.DataFrame([(d, brl(x)) for d, x in linhas if x != 0 or "líquido" in d], columns=["", "R$"])
+    st.dataframe(tabela, hide_index=True, use_container_width=True, height=35 * (len(tabela) + 1) + 3)
+    if calc.csll_retido:
+        st.caption("A NFS-e traz PIS, COFINS e CSLL retidos somados (vRetCSLL); a divisão usa 0,65% / 3% / 1%.")
+    for aviso in nota.avisos:
+        st.warning(aviso)
+
+    if existente:
+        st.caption(f"Fornecedor já cadastrado: {nome_existente}.")
+    else:
+        st.info("Prestador ainda não cadastrado: ele será incluído como fornecedor ao gravar.")
+    c1, c2 = st.columns([2, 1])
+    conta = c1.selectbox("Conta de despesa", despesas, format_func=_rotulo_conta, key=f"xml_conta_{v}")
+    venc = c2.date_input("Vencimento", nota.emissao + timedelta(days=30), format="DD/MM/YYYY", key=f"xml_venc_{v}")
+    descricao = st.text_input("Descrição", nota.descricao or f"NFS-e {nota.numero}", key=f"xml_desc_{v}")
+
+    if st.button("Registrar NF e gerar contas a pagar", type="primary", key=f"xml_ok_{v}"):
+        try:
+            with db() as s:
+                forn, _ = parceiros.garantir(
+                    s, nota.prestador_documento, nota.prestador_nome, fornecedor=True, usuario_id=u.id
+                )
+                doc = fiscal.registrar_entrada(
+                    s, forn.id, nota.numero, "1", nota.emissao, venc, descricao, conta.id, calc, u.id,
+                    nota.codigo_servico,
+                )
+                msg = f"NFS-e {doc.numero} importada: título a pagar de R$ {brl(doc.valor_liquido)} gerado."
+            st.session_state["xml_v"] = v + 1
+            st.session_state["msg_xml"] = msg
+            st.rerun()
+        except ValueError as e:
+            st.error(str(e))
 
 
 # --------------------------------------------------------------------------- faturamento
@@ -341,8 +420,10 @@ def pagina_contas_receber() -> None:
 
 def _pagina_titulos(tipo: str) -> None:
     u = exigir("ver")
-    st.title("Contas a pagar" if tipo == "pagar" else "Contas a receber")
+    pagar = tipo == "pagar"
+    st.title("Contas a pagar" if pagar else "Contas a receber")
     hoje = date.today()
+    quem = "Fornecedor" if pagar else "Cliente"
     so_abertos = st.toggle("Só em aberto", value=True, key=f"abertos_{tipo}")
     with db() as s:
         lista = fiscal.titulos(s, tipo, so_abertos)
@@ -351,13 +432,31 @@ def _pagina_titulos(tipo: str) -> None:
             {
                 "id": t.id,
                 "Vencimento": t.vencimento,
-                ("Fornecedor" if tipo == "pagar" else "Cliente"): t.parceiro.nome,
+                quem: t.parceiro.nome,
                 "Documento": f"{t.documento.numero}/{t.documento.serie}",
                 "Valor": float(t.valor),
+                "Baixado": float(t.valor_baixado),
+                "Saldo": float(t.saldo if not t.cancelado else 0),
                 "Situação": t.situacao(hoje),
-                "Baixa": t.data_baixa.strftime("%d/%m/%Y") if t.data_baixa else "",
+                "Quitado em": t.data_baixa.strftime("%d/%m/%Y") if t.data_baixa else "",
             }
             for t in lista
+        ]
+        historico = [
+            {
+                "baixa_id": b.id,
+                "Data": b.data.strftime("%d/%m/%Y"),
+                "Documento": f"{t.documento.numero}/{t.documento.serie}",
+                quem: t.parceiro.nome,
+                "Principal": float(b.principal),
+                "Juros": float(b.juros),
+                "Multa": float(b.multa),
+                "Desconto": float(b.desconto),
+                "Caixa": float(b.valor_caixa),
+                "Situação": "estornada" if b.estornada else "",
+            }
+            for t in lista
+            for b in t.baixas
         ]
     if msg := st.session_state.pop(f"msg_baixa_{tipo}", None):
         st.success(msg)
@@ -365,40 +464,83 @@ def _pagina_titulos(tipo: str) -> None:
         st.info("Nenhum título.")
         return
     df = pd.DataFrame(linhas)
-    abertos = df[df["Situação"].isin(["a vencer", "vencido"])]
+    abertos = df[df["Situação"].isin(["a vencer", "vencido", "parcial"])]
     c1, c2, c3 = st.columns(3)
-    c1.metric("Em aberto", f"R$ {brl(abertos['Valor'].sum())}")
-    c2.metric("Vencido", f"R$ {brl(abertos[abertos['Situação'] == 'vencido']['Valor'].sum())}")
-    c3.metric("Vence em 7 dias", f"R$ {brl(abertos[(abertos['Vencimento'] >= hoje) & (abertos['Vencimento'] <= hoje + timedelta(days=7))]['Valor'].sum())}")
+    c1.metric("Saldo em aberto", f"R$ {brl(abertos['Saldo'].sum())}")
+    c2.metric("Vencido", f"R$ {brl(abertos[abertos['Situação'] == 'vencido']['Saldo'].sum())}")
+    em_7 = abertos[(abertos["Vencimento"] >= hoje) & (abertos["Vencimento"] <= hoje + timedelta(days=7))]
+    c3.metric("Vence em 7 dias", f"R$ {brl(em_7['Saldo'].sum())}")
 
     mostrar = df.drop(columns="id").assign(Vencimento=df["Vencimento"].map(lambda d: d.strftime("%d/%m/%Y")))
-    st.dataframe(mostrar, hide_index=True, use_container_width=True,
-                 column_config={"Valor": st.column_config.NumberColumn(format="%.2f")})
+    dinheiro = {c: st.column_config.NumberColumn(format="%.2f") for c in ("Valor", "Baixado", "Saldo")}
+    st.dataframe(mostrar, hide_index=True, use_container_width=True, column_config=dinheiro)
     st.download_button("Baixar CSV", _csv(mostrar), f"contas_a_{tipo}.csv", "text/csv", key=f"csv_tit_{tipo}")
 
-    if not auth.pode(u, "lancar") or abertos.empty:
-        return
-    verbo = "Pagar" if tipo == "pagar" else "Receber"
-    st.subheader(f"Registrar {'pagamento' if tipo == 'pagar' else 'recebimento'}")
+    if auth.pode(u, "lancar") and not abertos.empty:
+        _form_baixa(tipo, u, abertos, bancos, quem)
+    if historico:
+        _historico_baixas(tipo, u, historico)
+
+
+def _form_baixa(tipo: str, u, abertos: pd.DataFrame, bancos: list, quem: str) -> None:
+    pagar = tipo == "pagar"
+    st.subheader("Registrar pagamento" if pagar else "Registrar recebimento")
     rotulos = {
-        f"{r['Documento']} · {r[('Fornecedor' if tipo == 'pagar' else 'Cliente')]} · R$ {brl(r['Valor'])}": r["id"]
+        f"{r['Documento']} · {r[quem]} · saldo R$ {brl(r['Saldo'])}": (r["id"], r["Saldo"])
         for _, r in abertos.iterrows()
     }
-    with st.form(f"baixa_{tipo}", clear_on_submit=True):
-        alvo = st.selectbox("Título", list(rotulos))
-        c1, c2 = st.columns(2)
-        data_b = c1.date_input("Data", hoje, format="DD/MM/YYYY")
-        padrao = next((i for i, c in enumerate(bancos) if c.codigo == fiscal.CONTAS["banco"]), 0)
-        banco = c2.selectbox("Conta", bancos, index=padrao, format_func=_rotulo_conta)
-        ok = st.form_submit_button(verbo, type="primary")
-    if ok:
+    alvo = st.selectbox("Título", list(rotulos), key=f"baixa_tit_{tipo}")
+    tid, saldo_tit = rotulos[alvo]
+    c1, c2 = st.columns(2)
+    data_b = c1.date_input("Data", date.today(), format="DD/MM/YYYY", key=f"baixa_data_{tipo}")
+    padrao = next((i for i, c in enumerate(bancos) if c.codigo == fiscal.CONTAS["banco"]), 0)
+    banco = c2.selectbox("Conta", bancos, index=padrao, format_func=_rotulo_conta, key=f"baixa_banco_{tipo}")
+    c3, c4, c5, c6 = st.columns(4)
+    principal = c3.number_input("Valor quitado", 0.0, float(saldo_tit), float(saldo_tit), 0.01, format="%.2f",
+                                key=f"baixa_princ_{tipo}_{tid}_{saldo_tit}",
+                                help="Quanto do título fica quitado. Menor que o saldo = baixa parcial.")
+    juros = c4.number_input("Juros", 0.0, value=0.0, step=0.01, format="%.2f", key=f"baixa_juros_{tipo}_{tid}_{saldo_tit}")
+    multa = c5.number_input("Multa", 0.0, value=0.0, step=0.01, format="%.2f", key=f"baixa_multa_{tipo}_{tid}_{saldo_tit}")
+    desconto = c6.number_input("Desconto", 0.0, value=0.0, step=0.01, format="%.2f", key=f"baixa_desc_{tipo}_{tid}_{saldo_tit}")
+    caixa = Decimal(str(principal)) + Decimal(str(juros)) + Decimal(str(multa)) - Decimal(str(desconto))
+    restante = Decimal(str(saldo_tit)) - Decimal(str(principal))
+    st.caption(
+        f"{'Sai do' if pagar else 'Entra no'} caixa: **R$ {brl(caixa)}**"
+        + (f" · fica em aberto: R$ {brl(restante)}" if restante > 0 else " · quita o título")
+    )
+    if st.button("Pagar" if pagar else "Receber", type="primary", key=f"baixa_ok_{tipo}"):
         try:
             with db() as s:
-                fiscal.baixar_titulo(s, rotulos[alvo], data_b, banco.id, u.id)
-            st.session_state[f"msg_baixa_{tipo}"] = f"Baixa de {alvo} registrada e contabilizada."
+                fiscal.baixar_titulo(s, tid, data_b, banco.id, u.id, principal, juros, multa, desconto)
+            st.session_state[f"msg_baixa_{tipo}"] = f"Baixa de R$ {brl(caixa)} registrada e contabilizada ({alvo.split(' · ')[0]})."
             st.rerun()
         except ValueError as e:
             st.error(str(e))
+
+
+def _historico_baixas(tipo: str, u, historico: list[dict]) -> None:
+    st.subheader("Baixas registradas")
+    h = pd.DataFrame(historico)
+    dinheiro = {c: st.column_config.NumberColumn(format="%.2f") for c in ("Principal", "Juros", "Multa", "Desconto", "Caixa")}
+    st.dataframe(h.drop(columns="baixa_id"), hide_index=True, use_container_width=True, column_config=dinheiro)
+    validas = h[h["Situação"] != "estornada"]
+    if not auth.pode(u, "estornar") or validas.empty:
+        return
+    with st.expander("Estornar uma baixa"):
+        opcoes = {f"{r['Data']} · {r['Documento']} · R$ {brl(r['Caixa'])}": r["baixa_id"] for _, r in validas.iterrows()}
+        with st.form(f"estorno_baixa_{tipo}", clear_on_submit=True):
+            alvo = st.selectbox("Baixa", list(opcoes))
+            data_e = st.date_input("Data do estorno", date.today(), format="DD/MM/YYYY")
+            motivo = st.text_input("Motivo")
+            ok = st.form_submit_button("Estornar baixa")
+        if ok:
+            try:
+                with db() as s:
+                    fiscal.estornar_baixa(s, opcoes[alvo], data_e, motivo, u.id)
+                st.session_state[f"msg_baixa_{tipo}"] = "Baixa estornada: o valor voltou para o saldo do título."
+                st.rerun()
+            except ValueError as e:
+                st.error(str(e))
 
 
 # --------------------------------------------------------------------------- tributos

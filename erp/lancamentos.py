@@ -132,7 +132,20 @@ def estornar(s: Session, lancamento_id: int, data: date, usuario_id: int, motivo
     )
 
 
-def listar(s: Session, inicio: date | None = None, fim: date | None = None) -> list[Lancamento]:
+def contar(s: Session, inicio: date | None = None, fim: date | None = None) -> int:
+    from sqlalchemy import func
+
+    q = select(func.count(Lancamento.id))
+    if inicio:
+        q = q.where(Lancamento.data >= inicio)
+    if fim:
+        q = q.where(Lancamento.data <= fim)
+    return s.scalar(q) or 0
+
+
+def listar(
+    s: Session, inicio: date | None = None, fim: date | None = None, limite: int | None = None
+) -> list[Lancamento]:
     q = (
         select(Lancamento)
         .options(selectinload(Lancamento.partidas).selectinload(Partida.conta), selectinload(Lancamento.autor))
@@ -142,6 +155,8 @@ def listar(s: Session, inicio: date | None = None, fim: date | None = None) -> l
         q = q.where(Lancamento.data >= inicio)
     if fim:
         q = q.where(Lancamento.data <= fim)
+    if limite:
+        q = q.limit(limite)
     return list(s.scalars(q))
 
 

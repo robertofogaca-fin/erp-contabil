@@ -12,17 +12,21 @@ from erp.models import Parceiro
 
 
 def so_digitos(doc: str) -> str:
-    return re.sub(r"\D", "", doc or "")
+    """Tira a pontuação e mantém letras e números (o CNPJ pode ser alfanumérico desde 2026)."""
+    return re.sub(r"[^0-9A-Za-z]", "", doc or "").upper()
 
 
-def _dv(numeros: str, pesos: list[int]) -> int:
-    resto = sum(int(n) * p for n, p in zip(numeros, pesos)) % 11
+def _dv(caracteres: str, pesos: list[int]) -> int:
+    # No CNPJ alfanumérico, cada caractere vale o código ASCII menos 48 (dígitos continuam 0 a 9).
+    resto = sum((ord(ch) - 48) * p for ch, p in zip(caracteres, pesos)) % 11
     return 0 if resto < 2 else 11 - resto
 
 
 def cnpj_valido(cnpj: str) -> bool:
     c = so_digitos(cnpj)
     if len(c) != 14 or len(set(c)) == 1:
+        return False
+    if not re.fullmatch(r"[0-9A-Z]{12}[0-9]{2}", c):
         return False
     p1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2]
     d1 = _dv(c[:12], p1)
@@ -32,7 +36,7 @@ def cnpj_valido(cnpj: str) -> bool:
 
 def cpf_valido(cpf: str) -> bool:
     c = so_digitos(cpf)
-    if len(c) != 11 or len(set(c)) == 1:
+    if len(c) != 11 or not c.isdigit() or len(set(c)) == 1:
         return False
     d1 = _dv(c[:9], list(range(10, 1, -1)))
     d2 = _dv(c[:9] + str(d1), list(range(11, 1, -1)))
@@ -75,3 +79,23 @@ def listar(s: Session, fornecedores: bool | None = None, clientes: bool | None =
     if clientes:
         q = q.where(Parceiro.cliente.is_(True))
     return list(s.scalars(q))
+
+
+def garantir(
+    s: Session, documento: str, nome: str, fornecedor: bool = False, cliente: bool = False,
+    usuario_id: int | None = None,
+) -> tuple[Parceiro, bool]:
+    """Devolve o parceiro do documento, criando-o (ou marcando o papel) se preciso.
+
+    Retorna (parceiro, criado_agora).
+    """
+    p = s.scalar(select(Parceiro).where(Parceiro.documento == so_digitos(documento)))
+    if p is None:
+        return criar_parceiro(s, documento, nome or "Sem nome", fornecedor, cliente, usuario_id), True
+    if fornecedor and not p.fornecedor:
+        p.fornecedor = True
+        registrar(s, usuario_id, "parceiro_alterado", f"{p.nome} marcado como fornecedor")
+    if cliente and not p.cliente:
+        p.cliente = True
+        registrar(s, usuario_id, "parceiro_alterado", f"{p.nome} marcado como cliente")
+    return p, False
